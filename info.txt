@@ -1,0 +1,1396 @@
+Yes — better to keep a compact project snapshot containing the architecture + key interfaces + representative code, rather than the entire codebase.
+
+Use this as your reusable context in a new chat:
+
+Multi-Agent Deep Research Agent — Compact Code Context
+IMPORTANT
+
+This is an existing project. Treat the architecture and interfaces below as the current source of truth.
+
+When modifying code:
+
+Preserve the existing architecture unless there is a strong reason to change it.
+Don't replace LangGraph with another orchestration framework.
+Don't replace MCP with direct API calls unless explicitly requested.
+Don't replace Groq with OpenAI unless explicitly requested.
+Don't remove HITL.
+Don't remove LangSmith.
+Keep workflow state and long-term memory conceptually separate.
+Prefer production/industry-standard patterns over shortcuts.
+If changing an interface, explain which files are affected.
+1. Tech Stack
+Python
+FastAPI
+LangGraph
+LangChain
+Groq
+FastMCP / MCP
+LangSmith
+Pydantic
+PostgreSQL (planned/persistent memory)
+
+
+LLM provider:
+
+Groq
+
+
+NOT OpenAI.
+
+2. Overall Architecture
+                         USER
+                           |
+                           v
+                   INPUT GUARDRAIL
+                           |
+                    PASS / BLOCK
+                           |
+                           v
+                      SUPERVISOR
+                           |
+                           v
+                        PLANNER
+                           |
+                           v
+                DYNAMIC AGENT SELECTION
+                           |
+          +----------------+----------------+
+          |                |                |
+          v                v                v
+      Research A      Research B       Research C
+          |                |                |
+          +----------------+----------------+
+                           |
+                           v
+                    MCP TOOL LAYER
+                           |
+                           v
+                    EVIDENCE STORE
+                           |
+                           v
+                     FACT CHECKER
+                           |
+                           v
+                        CRITIC
+                           |
+                 +---------+---------+
+                 |                   |
+             INSUFFICIENT         ENOUGH
+                 |                   |
+                 v                   v
+             SUPERVISOR          SYNTHESIZER
+                 |                   |
+                 +-----> Research   v
+                                  REPORT
+                                    |
+                                    v
+                                   HITL
+                              +-----+-----+
+                              |           |
+                           APPROVE      REVISE
+                              |           |
+                              v           v
+                             END      SUPERVISOR
+
+3. Agents
+
+The Supervisor can dynamically choose from:
+
+web_researcher
+academic_researcher
+news_researcher
+data_researcher
+technical_researcher
+industry_researcher
+policy_researcher
+financial_researcher
+contrarian_researcher
+
+
+The Supervisor itself is an orchestration agent, NOT a research specialist.
+
+4. Project Structure
+
+Current structure:
+
+deep-research-agent/
+│
+├── app/
+│   ├── __init__.py
+│   ├── main.py
+│   ├── graph.py
+│   ├── state.py
+│   ├── agents.py
+│   ├── prompts.py
+│   ├── mcp_client.py
+│   ├── memory.py
+│   └── config.py
+│
+├── mcp_servers/
+│   ├── __init__.py
+│   └── research_server.py
+│
+├── tests/
+│   ├── test_guardrail.py
+│   ├── test_supervisor.py
+│   └── test_graph.py
+│
+├── .env
+├── .env.example
+├── .gitignore
+├── requirements.txt
+└── README.md
+
+5. State
+
+app/state.py
+
+The current workflow state is conceptually:
+
+from typing import TypedDict, Any, Optional
+
+
+class ResearchState(TypedDict, total=False):
+    # User request
+    question: str
+
+    # Guardrail
+    guardrail_status: str
+    guardrail_reason: str
+
+    # Planning
+    research_plan: dict[str, Any]
+    selected_agents: list[str]
+
+    # Research
+    research_results: list[dict[str, Any]]
+    evidence: list[dict[str, Any]]
+
+    # Verification
+    fact_check_results: list[dict[str, Any]]
+    critic_result: dict[str, Any]
+
+    # Loop
+    research_iteration: int
+
+    # Report
+    draft_report: str
+    final_report: Optional[str]
+
+    # HITL
+    human_decision: Optional[str]
+    human_feedback: Optional[str]
+
+
+Important:
+
+LangGraph state is workflow state.
+
+It should NOT become an unlimited storage location for every previous user interaction.
+
+6. Memory
+
+There are two different concepts.
+
+Workflow memory
+
+Provided by LangGraph checkpointing.
+
+Used for:
+
+current graph execution
+HITL interruption
+resume
+research loop
+state recovery
+
+
+Conceptually:
+
+checkpointer = ...
+graph = workflow.compile(checkpointer=checkpointer)
+
+Long-term user memory
+
+Separate from workflow state.
+
+Used for information that should survive across research sessions.
+
+Examples:
+
+user preferences
+research interests
+previous important conclusions
+explicit user facts/preferences
+
+
+For the current single-user application:
+
+LangGraph checkpoint
++
+simple persistent long-term memory
+
+
+is sufficient.
+
+Don't introduce a complicated vector-memory architecture unless needed.
+
+7. LLM
+
+The project uses Groq.
+
+Conceptually:
+
+from langchain_groq import ChatGroq
+
+llm = ChatGroq(
+    model=GROQ_MODEL,
+    temperature=0,
+)
+
+
+Configuration comes from environment variables.
+
+Example:
+
+GROQ_API_KEY=...
+GROQ_MODEL=...
+
+
+Don't hard-code API keys.
+
+Keep LLM initialization centralized.
+
+8. LangSmith
+
+LangSmith is used for tracing/observability.
+
+Environment:
+
+LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=...
+LANGSMITH_PROJECT=deep-research-agent
+
+
+We want visibility into:
+
+guardrail
+supervisor
+planner
+research agents
+MCP/tool calls
+fact checker
+critic
+synthesizer
+HITL
+
+
+Do not remove LangSmith when refactoring.
+
+9. Guardrail
+
+The first graph node is the input guardrail.
+
+Conceptually:
+
+async def input_guardrail(state: ResearchState):
+    result = await ask_llm(
+        GUARDRAIL_PROMPT,
+        state["question"]
+    )
+
+    parsed = parse_json(result)
+
+    return {
+        "guardrail_status": parsed["decision"],
+        "guardrail_reason": parsed["reason"],
+    }
+
+
+Router:
+
+def guardrail_router(state):
+    if state["guardrail_status"] == "BLOCK":
+        return "blocked"
+
+    return "supervisor"
+
+
+Flow:
+
+START
+  |
+  v
+Guardrail
+  |
+  +---- BLOCK ----> END
+  |
+ PASS
+  |
+  v
+Supervisor
+
+10. Supervisor
+
+The Supervisor decides which agents are needed.
+
+Prompt concept:
+
+SUPERVISOR_PROMPT = """
+You are the supervisor of a multi-agent research system.
+
+Choose ONLY the research specialists necessary for the question.
+
+Available specialists:
+
+- web_researcher
+- academic_researcher
+- news_researcher
+- data_researcher
+- technical_researcher
+- industry_researcher
+- policy_researcher
+- financial_researcher
+- contrarian_researcher
+
+Return structured JSON containing:
+- selected_agents
+- reason
+"""
+
+
+Implementation concept:
+
+async def supervisor(state: ResearchState):
+
+    result = await ask_llm(
+        SUPERVISOR_PROMPT,
+        state["question"]
+    )
+
+    parsed = parse_json(result)
+
+    return {
+        "selected_agents": parsed["selected_agents"]
+    }
+
+
+Important:
+
+The Supervisor should NOT blindly select every agent.
+
+11. Planner
+
+Planner turns agent selection into executable research tasks.
+
+Example:
+
+{
+    "tasks": [
+        {
+            "id": "task_1",
+            "agent": "technical_researcher",
+            "question": "Evaluate Rust for backend development.",
+            "objective": "Assess technical suitability."
+        },
+        {
+            "id": "task_2",
+            "agent": "industry_researcher",
+            "question": "Evaluate Rust backend job adoption.",
+            "objective": "Assess industry demand."
+        }
+    ]
+}
+
+
+Implementation concept:
+
+async def planner(state):
+
+    prompt = f"""
+    Question:
+    {state["question"]}
+
+    Selected agents:
+    {state["selected_agents"]}
+
+    Create independent research tasks.
+    """
+
+    result = await ask_llm(
+        PLANNER_PROMPT,
+        prompt
+    )
+
+    return {
+        "research_plan": parse_json(result)
+    }
+
+12. Dynamic Parallel Research
+
+This is one of the most important parts of the project.
+
+The final implementation should use LangGraph dynamic fan-out / Send.
+
+Conceptually:
+
+                 Planner
+                    |
+                    v
+                 tasks
+                    |
+          +---------+---------+
+          |         |         |
+          v         v         v
+        Send      Send      Send
+          |         |         |
+          v         v         v
+       Agent A   Agent B   Agent C
+          |         |         |
+          +---------+---------+
+                    |
+                    v
+                Aggregation
+
+
+Do not assume the number of agents is fixed.
+
+13. Research Agent Interface
+
+All specialist agents should conceptually follow the same interface:
+
+async def run_research_agent(
+    agent_name: str,
+    task: dict
+) -> dict:
+    ...
+
+
+Example output:
+
+{
+    "agent": "technical_researcher",
+    "task": task,
+    "findings": [
+        {
+            "claim": "...",
+            "evidence": "...",
+            "source": "...",
+            "url": "...",
+            "confidence": 0.87
+        }
+    ]
+}
+
+14. MCP
+
+MCP is the external tool layer.
+
+Architecture:
+
+Research Agent
+      |
+      v
+ MCP Client
+      |
+      v
+ FastMCP Server
+      |
+      +---- web_search
+      |
+      +---- academic_search
+      |
+      +---- news_search
+      |
+      +---- get_statistics
+
+
+Agents should preferably use MCP rather than directly embedding external API integrations.
+
+15. FastMCP Server
+
+mcp_servers/research_server.py
+
+Current approach:
+
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP(
+    "DeepResearchTools",
+    json_response=True,
+)
+
+
+@mcp.tool()
+async def web_search(query: str) -> dict:
+    # Current MVP can use mock data.
+    # Later replace with a real search provider.
+
+    return {
+        "query": query,
+        "results": []
+    }
+
+
+@mcp.tool()
+async def academic_search(query: str) -> dict:
+    return {
+        "query": query,
+        "papers": []
+    }
+
+
+@mcp.tool()
+async def news_search(query: str) -> dict:
+    return {
+        "query": query,
+        "articles": []
+    }
+
+
+@mcp.tool()
+async def get_statistics(query: str) -> dict:
+    return {
+        "query": query,
+        "statistics": []
+    }
+
+
+if __name__ == "__main__":
+    mcp.run(transport="streamable-http")
+
+
+Current MCP server is intentionally simple.
+
+The eventual goal is to replace mock tools with real services.
+
+16. MCP Client
+
+app/mcp_client.py
+
+Conceptually:
+
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+
+MCP_URL = "http://localhost:8000/mcp"
+
+
+async def call_mcp_tool(
+    tool_name: str,
+    arguments: dict
+):
+
+    async with streamable_http_client(MCP_URL) as (
+        read_stream,
+        write_stream,
+        _,
+    ):
+        async with ClientSession(
+            read_stream,
+            write_stream,
+        ) as session:
+
+            await session.initialize()
+
+            return await session.call_tool(
+                tool_name,
+                arguments,
+            )
+
+
+MCP transport should remain an architectural boundary.
+
+17. Tool Mapping
+
+Research specialists map to MCP capabilities.
+
+Conceptually:
+
+TOOL_MAP = {
+    "web_researcher": "web_search",
+    "academic_researcher": "academic_search",
+    "news_researcher": "news_search",
+    "data_researcher": "get_statistics",
+
+    # These may currently use web search
+    # until dedicated MCP tools exist.
+    "technical_researcher": "web_search",
+    "industry_researcher": "web_search",
+    "policy_researcher": "web_search",
+    "financial_researcher": "web_search",
+    "contrarian_researcher": "web_search",
+}
+
+
+This is an MVP mapping.
+
+Eventually, agents may have multiple MCP tools rather than one tool each.
+
+18. Evidence Model
+
+Research should produce structured evidence.
+
+Target shape:
+
+{
+    "claim": "...",
+    "evidence": "...",
+    "source": "...",
+    "url": "...",
+    "source_type": "academic",
+    "published_at": "...",
+    "retrieved_at": "...",
+    "confidence": 0.91,
+    "agent": "academic_researcher",
+}
+
+
+Evidence should be the primary input to verification and synthesis.
+
+19. Fact Checker
+
+The Fact Checker verifies claims.
+
+Conceptual output:
+
+{
+    "claims": [
+        {
+            "claim": "...",
+            "status": "supported",
+            "reason": "...",
+            "confidence": 0.91
+        }
+    ]
+}
+
+
+Allowed statuses:
+
+supported
+unsupported
+conflicting
+
+20. Critic
+
+The Critic evaluates research quality.
+
+It looks for:
+
+missing topics
+weak sources
+unsupported claims
+contradictions
+outdated evidence
+missing perspectives
+
+
+Output:
+
+{
+    "enough": False,
+    "missing_topics": [
+        "Indian employment market"
+    ],
+    "reason": "..."
+}
+
+
+Router:
+
+def critic_router(state):
+
+    if state["critic_result"]["enough"]:
+        return "synthesizer"
+
+    return "research_again"
+
+21. Research Loop
+
+If research is insufficient:
+
+Critic
+  |
+  v
+Supervisor
+  |
+  v
+Planner
+  |
+  v
+More Parallel Research
+  |
+  v
+Fact Checker
+  |
+  v
+Critic
+
+
+There must be a maximum number of iterations.
+
+Example:
+
+MAX_RESEARCH_ITERATIONS = 3
+
+
+Never allow an uncontrolled infinite research loop.
+
+22. Synthesizer
+
+The Synthesizer uses verified evidence.
+
+Conceptual prompt:
+
+SYNTHESIZER_PROMPT = """
+Create a high-quality research report.
+
+Use only verified evidence.
+
+Structure:
+
+# Executive Summary
+# Key Findings
+# Evidence
+# Arguments For
+# Arguments Against
+# Contradictory Evidence
+# Limitations
+# Conclusion
+# Sources
+
+Do not invent facts or citations.
+"""
+
+
+The synthesizer should not blindly trust raw agent outputs.
+
+23. HITL
+
+HITL is mandatory in this project.
+
+LangGraph interrupt is used.
+
+Conceptually:
+
+from langgraph.types import interrupt
+
+
+async def human_review(state):
+
+    decision = interrupt({
+        "type": "research_review",
+        "message": "Please review the research report.",
+        "report": state["draft_report"],
+    })
+
+    if decision == "approve":
+
+        return {
+            "human_decision": "approve",
+            "final_report": state["draft_report"],
+        }
+
+    return {
+        "human_decision": "revise",
+        "human_feedback": decision,
+    }
+
+
+The workflow pauses at this point.
+
+It does not terminate.
+
+24. HITL Revision Flow
+
+If human says:
+
+"Add more information about the Indian Rust job market."
+
+
+the system should NOT simply regenerate the report.
+
+Instead:
+
+HITL
+ |
+ | revision feedback
+ v
+Supervisor
+ |
+ v
+Select relevant agent
+ |
+ v
+Planner
+ |
+ v
+Research
+ |
+ v
+Fact Checker
+ |
+ v
+Critic
+ |
+ v
+Synthesizer
+ |
+ v
+HITL
+
+
+This is an important architectural feature.
+
+25. LangGraph Graph
+
+app/graph.py
+
+Conceptual graph:
+
+graph = StateGraph(ResearchState)
+
+graph.add_node("guardrail", input_guardrail)
+graph.add_node("blocked", blocked)
+graph.add_node("supervisor", supervisor)
+graph.add_node("planner", planner)
+graph.add_node("research", ...)
+graph.add_node("fact_checker", fact_checker)
+graph.add_node("critic", critic)
+graph.add_node("synthesizer", synthesizer)
+graph.add_node("human_review", human_review)
+
+graph.add_edge(START, "guardrail")
+
+graph.add_conditional_edges(
+    "guardrail",
+    guardrail_router,
+    {
+        "blocked": "blocked",
+        "supervisor": "supervisor",
+    },
+)
+
+graph.add_edge("supervisor", "planner")
+graph.add_edge("planner", "research")
+graph.add_edge("research", "fact_checker")
+graph.add_edge("fact_checker", "critic")
+
+graph.add_conditional_edges(
+    "critic",
+    critic_router,
+    {
+        "research_again": "supervisor",
+        "synthesizer": "synthesizer",
+    },
+)
+
+graph.add_edge("synthesizer", "human_review")
+graph.add_edge("human_review", END)
+
+
+The actual implementation should use proper dynamic Send fan-out.
+
+26. Checkpointing
+
+The graph must be compiled with a checkpointer.
+
+Development:
+
+checkpointer = MemorySaver()
+
+
+Production/persistent:
+
+PostgreSQL-backed checkpointer
+
+
+The graph uses a thread_id:
+
+config = {
+    "configurable": {
+        "thread_id": thread_id
+    }
+}
+
+
+This is critical for HITL resume.
+
+27. FastAPI
+
+app/main.py
+
+Main endpoint:
+
+@app.post("/research")
+async def start_research(request: ResearchRequest):
+
+    thread_id = create_thread_id()
+
+    config = {
+        "configurable": {
+            "thread_id": thread_id
+        }
+    }
+
+    result = await research_graph.ainvoke(
+        {
+            "question": request.question,
+            "research_iteration": 0,
+        },
+        config,
+    )
+
+    return {
+        "thread_id": thread_id,
+        "result": result,
+    }
+
+
+HITL endpoint:
+
+@app.post("/research/{thread_id}/review")
+async def review_research(
+    thread_id: str,
+    request: HITLRequest,
+):
+
+    config = {
+        "configurable": {
+            "thread_id": thread_id,
+        }
+    }
+
+    result = await research_graph.ainvoke(
+        Command(resume=request.feedback or request.decision),
+        config,
+    )
+
+    return {
+        "thread_id": thread_id,
+        "result": result,
+    }
+
+
+Do NOT use one hard-coded thread ID such as:
+
+thread_id = "research-demo-1"
+
+
+in the proper implementation.
+
+Each research workflow needs its own ID.
+
+28. API Models
+
+Conceptually:
+
+class ResearchRequest(BaseModel):
+    question: str
+
+
+class HITLRequest(BaseModel):
+    decision: str
+    feedback: str | None = None
+
+
+Potential HITL decisions:
+
+approve
+revise
+
+29. Memory Interface
+
+app/memory.py
+
+Keep long-term memory behind an interface.
+
+Conceptually:
+
+class UserMemory:
+
+    async def add(
+        self,
+        key: str,
+        value: str,
+    ):
+        ...
+
+    async def search(
+        self,
+        query: str,
+    ):
+        ...
+
+    async def delete(
+        self,
+        key: str,
+    ):
+        ...
+
+
+The implementation can initially be simple.
+
+Later:
+
+UserMemory
+    |
+    v
+PostgreSQL
+
+
+or:
+
+UserMemory
+    |
+    +--> PostgreSQL
+    |
+    +--> pgvector
+
+
+Do not couple agents directly to the database.
+
+30. Config
+
+app/config.py
+
+Centralize environment configuration.
+
+Conceptually:
+
+from pydantic_settings import BaseSettings
+
+
+class Settings(BaseSettings):
+
+    groq_api_key: str
+    groq_model: str
+
+    langsmith_tracing: bool = True
+    langsmith_api_key: str | None = None
+    langsmith_project: str = "deep-research-agent"
+
+    mcp_url: str = "http://localhost:8000/mcp"
+
+    max_research_iterations: int = 3
+
+    class Config:
+        env_file = ".env"
+
+
+settings = Settings()
+
+
+Actual field naming can be adjusted to the chosen Pydantic version.
+
+31. Requirements
+
+Current dependency direction:
+
+langgraph
+langchain
+langchain-groq
+langchain-core
+fastapi
+uvicorn
+pydantic
+pydantic-settings
+python-dotenv
+mcp
+langsmith
+
+
+Exact versions should be pinned/updated according to the implementation environment.
+
+32. Running the Project
+
+Start FastMCP server:
+
+python mcp_servers/research_server.py
+
+
+Start API:
+
+uvicorn app.main:app --reload --port 9000
+
+
+Conceptually:
+
+MCP
+localhost:8000/mcp
+
+FastAPI
+localhost:9000
+
+33. Example Request
+POST /research
+Content-Type: application/json
+
+{
+  "question": "Should I learn Rust for backend development in 2026?"
+}
+
+
+Expected high-level flow:
+
+Guardrail
+  ↓
+Supervisor
+  ↓
+Planner
+  ↓
+Technical Researcher ─┐
+Industry Researcher  ─┤
+Data Researcher      ─┤
+Contrarian Research ─┘
+  ↓
+Fact Checker
+  ↓
+Critic
+  ↓
+Synthesizer
+  ↓
+HITL
+
+34. Example HITL Revision
+
+Human:
+
+{
+  "decision": "revise",
+  "feedback": "Compare Rust with Go for backend jobs in India."
+}
+
+
+Expected flow:
+
+HITL
+ ↓
+Supervisor
+ ↓
+Planner
+ ↓
+Relevant research agents
+ ↓
+MCP
+ ↓
+Fact Checker
+ ↓
+Critic
+ ↓
+Synthesizer
+ ↓
+HITL
+
+35. Important Architectural Rules
+Rule 1
+
+Supervisor chooses agents.
+
+Do not hard-code:
+
+[
+    web_agent,
+    academic_agent,
+    data_agent,
+    ...
+]
+
+
+for every question.
+
+Rule 2
+
+Research agents use MCP for external tools.
+
+Prefer:
+
+Agent → MCP → Tool
+
+
+rather than:
+
+Agent → requests.get(...)
+
+Rule 3
+
+Research agents should run in parallel when independent.
+
+Use LangGraph dynamic fan-out / Send.
+
+Rule 4
+
+Fact Checker works on evidence/claims.
+
+Rule 5
+
+Critic determines whether more research is needed.
+
+Rule 6
+
+Supervisor determines what to research next.
+
+Rule 7
+
+Synthesizer uses verified evidence.
+
+Rule 8
+
+HITL is not just an endpoint.
+
+It is a graph interruption that can resume the graph.
+
+Rule 9
+
+HITL revision goes back through Supervisor.
+
+Rule 10
+
+Use a maximum research iteration count.
+
+Rule 11
+
+Workflow checkpointing and long-term memory are different.
+
+Rule 12
+
+LangSmith should remain enabled for observability.
+
+36. Desired Final Architecture
+                              USER
+                                |
+                                v
+                         +-------------+
+                         |  GUARDRAIL  |
+                         +------+------+
+                                |
+                         PASS / BLOCK
+                                |
+                                v
+                         +-------------+
+                         | SUPERVISOR  |
+                         +------+------+
+                                |
+                                v
+                         +-------------+
+                         |   PLANNER   |
+                         +------+------+
+                                |
+                         Dynamic Send
+                                |
+          +---------------------+---------------------+
+          |                     |                     |
+          v                     v                     v
+   Web Researcher       Academic Researcher    Data Researcher
+          |                     |                     |
+          v                     v                     v
+       MCP Tools             MCP Tools             MCP Tools
+          |                     |                     |
+          +---------------------+---------------------+
+                                |
+                                v
+                         +-------------+
+                         |  EVIDENCE   |
+                         +------+------+
+                                |
+                                v
+                         +-------------+
+                         |FACT CHECKER |
+                         +------+------+
+                                |
+                                v
+                         +-------------+
+                         |   CRITIC    |
+                         +------+------+
+                                |
+                         +------+------+
+                         |             |
+                      INSUFFICIENT   ENOUGH
+                         |             |
+                         v             v
+                    SUPERVISOR    SYNTHESIZER
+                         |             |
+                         |             v
+                         |          REPORT
+                         |             |
+                         |             v
+                         |            HITL
+                         |        +-----+-----+
+                         |        |           |
+                         |     APPROVE      REVISE
+                         |        |           |
+                         |        v           v
+                         |       END      SUPERVISOR
+                         |                    |
+                         +--------------------+
+
+37. Current Development Status
+
+The project is an MVP moving toward production quality.
+
+Already decided:
+
+[✓] LangGraph
+[✓] Groq
+[✓] FastMCP
+[✓] FastAPI
+[✓] LangSmith
+[✓] Input Guardrail
+[✓] Supervisor
+[✓] Planner
+[✓] Multiple specialist agents
+[✓] Parallel research
+[✓] Evidence
+[✓] Fact Checker
+[✓] Critic
+[✓] Research loop
+[✓] Synthesizer
+[✓] HITL
+[✓] Workflow checkpointing
+[✓] Single-user long-term memory
+
+
+Future improvements:
+
+[ ] Real search MCP tools
+[ ] Real browser MCP tools
+[ ] PostgreSQL checkpointing
+[ ] PostgreSQL long-term memory
+[ ] Better evidence schema
+[ ] Source ranking
+[ ] Citation validation
+[ ] Better prompt-injection defense
+[ ] Tool permissions
+[ ] Rate limiting
+[ ] Comprehensive tests
+[ ] Docker
+[ ] Production deployment
+
+38. How I Want GPT to Help
+
+When I ask for code changes:
+
+Understand the architecture above first.
+Identify affected files.
+Preserve existing interfaces where possible.
+Give complete replacement code for changed files.
+Explain important changes.
+Don't silently remove existing functionality.
+Don't introduce unnecessary frameworks.
+Prefer async code where appropriate.
+Use proper LangGraph patterns.
+Use MCP for external tools.
+Keep Groq as the LLM provider.
+Keep LangSmith instrumentation.
+Keep HITL.
+Keep memory separated into workflow state vs long-term memory.
+Point out if an existing implementation is not production/industry-standard.
+
+If I provide an existing file, treat that actual file as more authoritative than the abbreviated code above.
+
+If something is ambiguous, ask before making a major architectural change.
+
+This is the version I'd actually keep in a PROJECT_CONTEXT.md file in the repository. Then in a fresh chat, you can paste this plus only the specific file you're currently working on.
+
